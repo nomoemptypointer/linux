@@ -38,6 +38,7 @@ properties:
 
   memory-region:
     minItems: 1
+    maxItems: 2
     items:
       - description: Firmware-loaded codec carveout
       - description: IOMMU IOVA reservation region
