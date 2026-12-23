@@ -1262,6 +1262,9 @@
 	bluetooth: bluetooth {
 		compatible = "qcom,wcn3998-bt";
 
+		/* Locally administered non-zero address; all-zero closes hci0. */
+		local-bd-address = [02 52 61 70 68 61];
+
 		vddio-supply = <&vreg_pmu_io>;
 		vddxo-supply = <&vreg_pmu_xo>;
 		vddrf-supply = <&vreg_pmu_rf>;
