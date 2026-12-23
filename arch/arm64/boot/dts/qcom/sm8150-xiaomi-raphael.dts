@@ -20,6 +20,53 @@
 #include "pm8150l.dtsi"
 
 /*
+ * Split the CPUs into the real little, big and prime clusters. The shared
+ * sm8150.dtsi puts all eight CPUs in cluster0, which hides the clusters from
+ * scheduler topology.
+ */
+&{/cpus/cpu-map} {
+	/delete-node/ cluster0;
+
+	cluster0 {
+		core0 {
+			cpu = <&cpu0>;
+		};
+
+		core1 {
+			cpu = <&cpu1>;
+		};
+
+		core2 {
+			cpu = <&cpu2>;
+		};
+
+		core3 {
+			cpu = <&cpu3>;
+		};
+	};
+
+	cluster1 {
+		core0 {
+			cpu = <&cpu4>;
+		};
+
+		core1 {
+			cpu = <&cpu5>;
+		};
+
+		core2 {
+			cpu = <&cpu6>;
+		};
+	};
+
+	cluster2 {
+		core0 {
+			cpu = <&cpu7>;
+		};
+	};
+};
+
+/*
  * Rewrite reserved memory maps inherited from sm8150.dtsi to match the ones
  * used on xiaomi-raphael.
  * Note: this list is ordered by its memory address in sm8150.dtsi.
