@@ -64,6 +64,7 @@ struct q6asm_dai_rtd {
 	uint64_t copied_total;
 	uint16_t bits_per_sample;
 	snd_pcm_uframes_t queue_ptr;
+	bool free_run;
 	uint16_t source; /* Encoding source bit mask */
 	struct audio_client *audio_client;
 	uint32_t next_track_stream_id;
@@ -189,6 +190,10 @@ static void event_handler(uint32_t opcode, uint32_t token,
 		break;
 	case ASM_CLIENT_EVENT_DATA_WRITE_DONE:
 		snd_pcm_period_elapsed(substream);
+		/* free-running ring: hand the DSP the next period, as a DMA would read it */
+		if (READ_ONCE(prtd->free_run) && prtd->state == Q6ASM_STREAM_RUNNING)
+			q6asm_write_async(prtd->audio_client, prtd->stream_id,
+					  prtd->pcm_count, 0, 0, 0);
 		break;
 	case ASM_CLIENT_EVENT_DATA_READ_DONE:
 		snd_pcm_period_elapsed(substream);
@@ -245,6 +250,7 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 
 	/* ALSA resets appl_ptr for every prepare, including xrun recovery. */
 	prtd->queue_ptr = 0;
+	WRITE_ONCE(prtd->free_run, false);
 
 	ret = q6asm_map_memory_regions(substream->stream, prtd->audio_client,
 				       prtd->phys,
@@ -318,6 +324,10 @@ static int q6asm_dai_ack(struct snd_soc_component *component, struct snd_pcm_sub
 	struct q6asm_dai_rtd *prtd = runtime->private_data;
 	int i, ret = 0, avail_periods;
 
+	/* a free-running ring is fed from the write-done events, not from appl_ptr */
+	if (READ_ONCE(prtd->free_run))
+		return 0;
+
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK && prtd->state == Q6ASM_STREAM_RUNNING) {
 		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
 		for (i = 0; i < avail_periods; i++) {
@@ -338,18 +348,35 @@ static int q6asm_dai_ack(struct snd_soc_component *component, struct snd_pcm_sub
 static int q6asm_dai_trigger(struct snd_soc_component *component,
 			     struct snd_pcm_substream *substream, int cmd)
 {
-	int ret = 0;
+	int i, ret = 0;
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct q6asm_dai_rtd *prtd = runtime->private_data;
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
+		/*
+		 * With stop_threshold at the boundary (dmix and other free-running
+		 * users) appl_ptr may never move: the ring is played like a DMA
+		 * buffer. Queue the whole ring once, then one period per write done.
+		 */
+		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+		    runtime->stop_threshold >= runtime->boundary) {
+			for (i = prtd->queue_ptr / runtime->period_size; i < runtime->periods; i++) {
+				ret = q6asm_write_async(prtd->audio_client, prtd->stream_id,
+							prtd->pcm_count, 0, 0, 0);
+				if (ret < 0)
+					return ret;
+			}
+			WRITE_ONCE(prtd->free_run, true);
+		}
+		fallthrough;
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
 		ret = q6asm_run_nowait(prtd->audio_client, prtd->stream_id,
 				       0, 0, 0);
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
+		WRITE_ONCE(prtd->free_run, false);
 		ret = q6asm_cmd_nowait(prtd->audio_client, prtd->stream_id,
 				       CMD_EOS);
 		break;
