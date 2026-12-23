@@ -869,6 +869,7 @@
 
 	glink-edge {
 		fastrpc {
+			memory-region = <&fastrpc_mem>;
 			qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_SSC_Q6 QCOM_SCM_VMID_ADSP_Q6>;
 		};
 	};
