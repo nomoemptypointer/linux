@@ -367,8 +367,13 @@ struct session_data {
 	int perf_mode;
 	int numcopps;
 	int fedai_id;
-	unsigned long copp_map;
-	struct q6copp *copps[MAX_COPPS_PER_PORT];
+	/*
+	 * A frontend session may be routed to several backend ports at
+	 * once (e.g. earpiece on SLIMBUS_0_RX + speaker amp on QUAT
+	 * MI2S). One ADM copp is opened per routed port.
+	 */
+	DECLARE_BITMAP(port_mask, AFE_MAX_PORTS);
+	struct q6copp *port_copps[AFE_MAX_PORTS];
 };
 
 struct msm_routing_data {
@@ -393,10 +398,10 @@ static struct msm_routing_data *routing_data;
 int q6routing_stream_open(int fedai_id, int perf_mode,
 			   int stream_id, int stream_type)
 {
-	int j, topology, num_copps = 0;
+	int topology, num_copps = 0;
 	struct route_payload payload;
 	struct q6copp *copp;
-	int copp_idx;
+	int port, first = 1;
 	struct session_data *session, *pdata;
 
 	if (!routing_data) {
@@ -405,42 +410,52 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	}
 
 	session = &routing_data->sessions[stream_id - 1];
-	if (session->port_id < 0) {
+	if (bitmap_empty(session->port_mask, AFE_MAX_PORTS)) {
 		dev_err(routing_data->dev, "Routing not setup for MultiMedia%d Session\n",
 			session->fedai_id);
 		return -EINVAL;
 	}
 
-	pdata = &routing_data->port_data[session->port_id];
-
 	mutex_lock(&routing_data->lock);
 	session->fedai_id = fedai_id;
 
-	session->path_type = pdata->path_type;
-	session->sample_rate = pdata->sample_rate;
-	session->channels = pdata->channels;
-	session->bits_per_sample = pdata->bits_per_sample;
-
 	payload.num_copps = 0; /* only RX needs to use payload */
 	topology = NULL_COPP_TOPOLOGY;
-	copp = q6adm_open(routing_data->dev, session->port_id,
-			      session->path_type, session->sample_rate,
-			      session->channels, topology, perf_mode,
-			      session->bits_per_sample, 0, 0);
 
-	if (IS_ERR_OR_NULL(copp)) {
-		mutex_unlock(&routing_data->lock);
-		return -EINVAL;
+	for_each_set_bit(port, session->port_mask, AFE_MAX_PORTS) {
+		pdata = &routing_data->port_data[port];
+
+		if (first) {
+			session->path_type = pdata->path_type;
+			session->sample_rate = pdata->sample_rate;
+			session->channels = pdata->channels;
+			session->bits_per_sample = pdata->bits_per_sample;
+			first = 0;
+		}
+
+		copp = q6adm_open(routing_data->dev, port,
+				  pdata->path_type, pdata->sample_rate,
+				  pdata->channels, topology, perf_mode,
+				  pdata->bits_per_sample, 0, 0);
+
+		if (IS_ERR_OR_NULL(copp)) {
+			dev_err(routing_data->dev,
+				"failed to open copp for port %d\n", port);
+			continue;
+		}
+
+		session->port_copps[port] = copp;
+		payload.port_id[num_copps] = port;
+		payload.copp_idx[num_copps] = q6adm_get_copp_id(copp);
+		num_copps++;
+
+		if (num_copps >= MAX_COPPS_PER_PORT)
+			break;
 	}
 
-	copp_idx = q6adm_get_copp_id(copp);
-	set_bit(copp_idx, &session->copp_map);
-	session->copps[copp_idx] = copp;
-
-	for_each_set_bit(j, &session->copp_map, MAX_COPPS_PER_PORT) {
-		payload.port_id[num_copps] = session->port_id;
-		payload.copp_idx[num_copps] = j;
-		num_copps++;
+	if (!num_copps) {
+		mutex_unlock(&routing_data->lock);
+		return -EINVAL;
 	}
 
 	if (num_copps) {
@@ -479,21 +494,20 @@ static struct session_data *get_session_from_id(struct msm_routing_data *data,
 void q6routing_stream_close(int fedai_id, int stream_type)
 {
 	struct session_data *session;
-	int idx;
+	int port;
 
 	session = get_session_from_id(routing_data, fedai_id);
 	if (!session)
 		return;
 
-	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
-		if (session->copps[idx]) {
-			q6adm_close(routing_data->dev, session->copps[idx]);
-			session->copps[idx] = NULL;
+	for_each_set_bit(port, session->port_mask, AFE_MAX_PORTS) {
+		if (session->port_copps[port]) {
+			q6adm_close(routing_data->dev, session->port_copps[port]);
+			session->port_copps[port] = NULL;
 		}
 	}
 
 	session->fedai_id = -1;
-	session->copp_map = 0;
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_close);
 
@@ -508,10 +522,8 @@ static int msm_routing_get_audio_mixer(struct snd_kcontrol *kcontrol,
 	struct msm_routing_data *priv = dev_get_drvdata(c->dev);
 	struct session_data *session = &priv->sessions[session_id];
 
-	if (session->port_id == mc->reg)
-		ucontrol->value.integer.value[0] = 1;
-	else
-		ucontrol->value.integer.value[0] = 0;
+	ucontrol->value.integer.value[0] =
+		test_bit(mc->reg, session->port_mask) ? 1 : 0;
 
 	return 0;
 }
@@ -530,16 +542,21 @@ static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
 	struct session_data *session = &data->sessions[session_id];
 
 	if (ucontrol->value.integer.value[0]) {
-		if (session->port_id == be_id)
+		if (test_bit(be_id, session->port_mask))
 			return 0;
 
+		set_bit(be_id, session->port_mask);
 		session->port_id = be_id;
 		snd_soc_dapm_mixer_update_power(dapm, kcontrol, 1, update);
 	} else {
-		if (session->port_id == -1 || session->port_id != be_id)
+		if (!test_bit(be_id, session->port_mask))
 			return 0;
 
-		session->port_id = -1;
+		clear_bit(be_id, session->port_mask);
+		session->port_id = find_first_bit(session->port_mask,
+						  AFE_MAX_PORTS);
+		if (session->port_id >= AFE_MAX_PORTS)
+			session->port_id = -1;
 		snd_soc_dapm_mixer_update_power(dapm, kcontrol, 0, update);
 	}
 
