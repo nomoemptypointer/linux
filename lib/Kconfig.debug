@@ -3672,6 +3672,16 @@ config RUST_KERNEL_DOCTESTS
 
 	  If unsure, say N.
 
+config RUST_OPTIMIZE_FOR_PERFORMANCE
+	bool "Optimize Rust code for performance (opt-level 3)"
+	depends on RUST
+	help
+	  Build Rust code with rustc's `-Copt-level=3` instead of
+	  `-Copt-level=2`. This enables more inlining and loop optimizations
+	  in Rust code at the cost of build time and code size.
+
+	  If unsure, say N.
+
 config RUST_INLINE_HELPERS
 	bool "Inline C helpers into Rust code (EXPERIMENTAL)"
 	depends on RUST && RUSTC_CLANG_LLVM_COMPATIBLE

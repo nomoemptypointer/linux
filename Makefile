@@ -941,7 +941,7 @@ KBUILD_CFLAGS	+= -fno-delete-null-pointer-checks
 
 ifdef CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE
 KBUILD_CFLAGS += -O2
-KBUILD_RUSTFLAGS += -Copt-level=2
+KBUILD_RUSTFLAGS += -Copt-level=$(if $(CONFIG_RUST_OPTIMIZE_FOR_PERFORMANCE),3,2)
 else ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
 KBUILD_CFLAGS += -Os
 KBUILD_RUSTFLAGS += -Copt-level=s
@@ -951,6 +951,23 @@ endif
 # depends on `opt-level` and `debug-assertions`, respectively.
 KBUILD_RUSTFLAGS += -Cdebug-assertions=$(if $(CONFIG_RUST_DEBUG_ASSERTIONS),y,n)
 KBUILD_RUSTFLAGS += -Coverflow-checks=$(if $(CONFIG_RUST_OVERFLOW_CHECKS),y,n)
+
+ifdef CONFIG_POLLY_CLANG
+KBUILD_CFLAGS	+= -fplugin=LLVMPolly.so \
+		   -mllvm -polly \
+		   -mllvm -polly-ast-use-context \
+		   -mllvm -polly-invariant-load-hoisting \
+		   -mllvm -polly-loopfusion-greedy \
+		   -mllvm -polly-run-inliner \
+		   -mllvm -polly-vectorizer=stripmine
+# Polly may optimise loops with dead paths beyond what the linker
+# can understand. This may negate the effect of the linker's DCE
+# so we tell Polly to perform proven DCE on the loops it optimises
+# in order to preserve the overall effect of the linker's DCE.
+ifdef CONFIG_LD_DEAD_CODE_DATA_ELIMINATION
+KBUILD_CFLAGS	+= -mllvm -polly-run-dce
+endif
+endif
 
 # Tell gcc to never replace conditional load with a non-conditional one
 ifdef CONFIG_CC_IS_GCC
@@ -1119,8 +1136,15 @@ endif
 endif
 CC_FLAGS_LTO	+= -fvisibility=hidden
 
+ifdef CONFIG_LTO_CLANG_THIN_OPTIMIZE
+# Optimize for multi-core CPUs: run ThinLTO backends in parallel on all
+# available CPUs and allow more cross-module inlining.
+KBUILD_LDFLAGS += --thinlto-jobs=$(shell nproc 2>/dev/null || echo 8)
+KBUILD_LDFLAGS += -mllvm -import-instr-limit=100
+else
 # Limit inlining across translation units to reduce binary size
 KBUILD_LDFLAGS += -mllvm -import-instr-limit=5
+endif
 endif
 
 ifdef CONFIG_LTO

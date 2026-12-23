@@ -892,6 +892,18 @@ config LTO_CLANG_THIN_DIST
 	  module-specific compiler options, and simplifies debugging.
 endchoice
 
+config LTO_CLANG_THIN_OPTIMIZE
+	bool "Optimize ThinLTO for multi-core performance"
+	depends on LTO_CLANG_THIN || LTO_CLANG_THIN_DIST
+	help
+	  Run ThinLTO back-end compilation in parallel on all available CPUs
+	  (--thinlto-jobs) and raise the cross-translation-unit inlining
+	  import limit from 5 to 100. This gives the compiler more freedom to
+	  inline and optimize across translation units. It trades build time
+	  and image size for performance.
+
+	  If unsure, say N.
+
 config AUTOFDO_CLANG
 	bool "Enable Clang's AutoFDO build (EXPERIMENTAL)"
 	depends on CC_IS_CLANG
